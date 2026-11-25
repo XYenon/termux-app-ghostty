@@ -8,6 +8,88 @@ applies `native/patches/ghostty-android.patch`, and builds `libghostty-vt` for
 the configured Android ABIs. Keep the patch limited to C APIs needed by the
 Android JNI and Vulkan renderer.
 
+## 2026-11-25 sync
+
+The pin moves from `c6174c88f42b48adb14857c9233b16f6947ab732` to
+`ee1ceb20da187f9bbc3e018bd405dd948b2be7e5`, the official `main` revision at
+the start of the sync. The review covered all 105 commits, including merges,
+and the 116-file source diff. The new pin reports libghostty-vt `1.0.3-dev`.
+Its minimum Zig version is 0.17.0, which matches the Android build.
+([Upstream comparison](https://github.com/ghostty-org/ghostty/compare/c6174c88f42b48adb14857c9233b16f6947ab732...ee1ceb20da187f9bbc3e018bd405dd948b2be7e5))
+
+- Android enables the upstream mouse encoder's cell tracking. Resending
+  the same terminal modes and dimensions keeps the previous cell, so
+  movement inside that cell emits no new report in cell-based modes. Button
+  presses and releases still report, and SGR pixel mode keeps every motion
+  report. Mode and geometry changes clear the cached cell in libghostty-vt.
+  JNI also clears it on RIS and explicit app reset.
+- The existing parser now gives eligible text-default emoji two cells when
+  followed by a skin tone modifier. The Android renderer already checks
+  that skin tone sequences shape as a single glyph. Insert and delete line
+  operations preserve soft wraps between rows that move together and drop
+  wraps at new boundaries. Partial row moves retain semantic prompt markers
+  and Kitty image placeholder flags. The update also fixes narrower-page
+  clone padding and debug integrity checks while expanding scrolled grids.
+  It reduces work for carriage returns, styled-cell moves, row clearing and
+  hyperlink hashing.
+- The Android glyph patch applies unchanged. It still provides glyph
+  contours, points, registered widths and reset generation. The installed
+  Bash, Zsh, Fish, Nushell and Elvish sources are identical across the two
+  pins. The current Kitty graphics render and animation APIs and OSC 7501
+  session handling continue through their existing Android consumers.
+- Kitty drag and drop now reads payloads on request when the host supplies
+  a drop callback. The libghostty-vt C host sets that callback to null, and
+  Android has no callback to bind. Snapshot pending-wrap restoration applies
+  to binary snapshots, which this app does not restore. Desktop font
+  discovery and shaping, file-path detection, mouse modifier handling,
+  macOS clipboard defaults and GTK window, IME and drop changes belong to
+  the desktop runtime. The scrollback search benchmark, release build,
+  themes, translations and CI changes require no Android build changes.
+
+The host fixture exercised the Android JNI mouse handler and reset callback.
+It checked the exact reports for same-cell movement, a move into the next
+cell, press and release, resize, RIS, mode changes and SGR pixel movement.
+It also checked emoji cell width, registered glyph width and reset, and
+ordered OSC 7501 reports with malformed IDs rejected. The Android renderer's
+placement and pixel functions passed virtual image movement after a partial
+line insert, negative-coordinate clipping and animation deadlines and pixels.
+The host C ABI manifest passed the upstream schema verifier with 220 types.
+
+Real PTY output from Bash, Zsh, Fish, Nushell and Elvish flowed through
+the patched host library. Every integrated shell produced OSC 133 marks
+and moved the viewport back twice and then forward to the previous offset.
+Zsh loaded its user configuration from both HOME and a custom ZDOTDIR,
+with the rc file bytes unchanged. Unintegrated Zsh produced no marks or
+viewport movement. Elvish used `use ghostty-integration`.
+
+Gradle `prepareNativeSources`, `buildGhosttyAndroid`, `buildGhosttyTerminfo`,
+`test`, `assembleDebug` and `lint` passed across 217 tasks. The native build
+covered arm64-v8a, armeabi-v7a, x86 and x86_64. All 444 Java test executions
+passed without skips, and lint reported zero issues for debug and release
+in all four modules. The Android patch passed forward and reverse checks.
+
+Patched upstream `zig build test-lib-vt -Demit-lib-vt=true -Doptimize=debug
+-j1 --summary all` passed all 57 steps. It reported 7,240 tests passed,
+74 skipped and zero failed. The first run hit the same Zig 0.17 vDSO
+address overflow as the previous sync. The successful run used a host
+`LD_PRELOAD` shim to normalize vDSO program headers. The upstream sources,
+test assertions and Android binaries did not use that workaround.
+
+All five APKs passed ZIP integrity, ABI and library membership, byte
+comparisons for native libraries and all 11 Ghostty assets, ELF architecture
+and 16 KiB LOAD alignment, ZIP alignment and v2 signature checks. The JNI,
+glyph, Kitty animation and formatter symbols are present. Ghostty and C++
+are linked statically. `infocmp` read the generated `xterm-ghostty` entry.
+The arm64 debug APK is 45,480,993 bytes with SHA-256
+`114b14884924a443e5396b478f0f183596dfbeb516aae7f23d3cd39f630e6a47`.
+The x86_64 debug APK also ran on an Agent37 Android 14 emulator with
+SwiftShader Vulkan. The same touch drag produced three motion reports in
+SGR cell mode and seven in SGR pixel mode. Both modes reported the press
+and release. The emulator also exercised keyboard resizing, orientation
+changes, emoji cell widths, custom glyphs, Kitty graphics, synchronized
+output, and the five shell integrations. Physical GPUs and input devices
+remain unverified.
+
 ## 2026-11-12 sync
 
 The immutable pin moves from `4a4fc017940bec38c93b278c10c6a18c591f3e63` to
@@ -574,8 +656,8 @@ PTY, so these fixes are enabled by updating the pin. Upstream C API tests cover
 the callback path and distinguish ANSI mode 4 from DEC-private mode 4.
 
 The Android patch was rebased against the new source layout. Its exported glyph
-introspection, Kitty graphics animation and virtual-placement APIs, OSC 22
-mouse-shape query, and renderer support remain Android-specific because these
+introspection, Kitty graphics animation and virtual-placement APIs, C getter for
+the OSC 22 pointer shape, and renderer support remain Android-specific because these
 APIs are still absent from upstream libghostty-vt. No Java or JNI signature
 changed, and the existing four-ABI `-Demit-lib-vt=true` build configuration is
 still the appropriate upstream build path.

@@ -433,3 +433,269 @@ index cb662f3f8..4d8c1ace2 100644
      .initEnum("GhosttyImageLayer", render.ImageLayer, "GHOSTTY_IMAGE_LAYER_"),
      .initEnum("GhosttyImageProtocol", render.ImageProtocol, "GHOSTTY_IMAGE_PROTOCOL_"),
      .initEnum("GhosttyKey", input_key.Key, "GHOSTTY_KEY_"),
+diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
+index 035b0cf..07ce2ad 100644
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1868,6 +1868,7 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
+     // A reset always turns off synchronized output, ending its hold.
+     const sync = t.modes.get(.synchronized_output);
+     t.fullReset();
++    wrapper.stream.handler.resetMouseShapes();
+     if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
+ }
+
+@@ -8178,3 +8179,65 @@ test "get mouse_shape" {
+     try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
+     try testing.expectEqual(mouse.Shape.wait, shape);
+ }
++
++test "OSC 22 queries and per-screen pointer stacks" {
++    var t: Terminal = null;
++    try testing.expectEqual(Result.success, new(&lib.alloc.test_allocator, &t, 80, 24));
++    defer free(t);
++
++    const Reply = struct {
++        var bytes: [100]u8 = undefined;
++        var len: usize = 0;
++
++        fn write(_: Terminal, _: ?*anyopaque, ptr: [*]const u8, count: usize) callconv(lib.calling_conv) void {
++            @memcpy(bytes[len..][0..count], ptr[0..count]);
++            len += count;
++        }
++    };
++    try testing.expectEqual(Result.success, set(t, .write_pty, @ptrCast(&Reply.write)));
++
++    const cases = [_]struct { []const u8, []const u8, mouse.Shape }{
++        .{ "\x1b]22;?__current__\x1b\\", "\x1b]22;0\x1b\\", .text },
++        .{ "\x1b]22;watch\x07\x1b]22;?\x07", "\x1b]22;wait\x07", .wait },
++        .{ "\x1b]22;>pointer,invalid,vertical-text\x07", "", .vertical_text },
++        .{ "\x1b]22;?__current__,__default__,no-such-name,grab,__grabbed__\x1b\\", "\x1b]22;vertical-text,text,0,1,text\x1b\\", .vertical_text },
++        .{ "\x1b]22;=copy\x07\x1b]22;<ignored\x07", "", .pointer },
++        .{ "\x1b]22;\x07\x1b]22;?__current__\x07", "\x1b]22;0\x07", .text },
++        .{ "\x1b]22;<\x07", "", .wait },
++        .{ "\x1b[?1049h\x1b]22;?__current__\x07", "\x1b]22;0\x07", .text },
++        .{ "\x1b]22;>grab,grabbing\x07", "", .grabbing },
++        .{ "\x1b[?1049l\x1b]22;?__current__\x07", "\x1b]22;wait\x07", .wait },
++        .{ "\x1b[?47h\x1b]22;?__current__\x07", "\x1b]22;grabbing\x07", .grabbing },
++        .{ "\x1bc\x1b]22;?__current__\x07", "\x1b]22;0\x07", .text },
++        .{ "\x1b[?47h\x1b]22;?__current__\x07", "\x1b]22;0\x07", .text },
++        .{ "\x1b]22;?pointer\x18\x1b]22;=pointer\x07", "", .pointer },
++    };
++    for (cases) |case| {
++        Reply.len = 0;
++        vt_write(t, case[0].ptr, case[0].len);
++        try testing.expectEqualStrings(case[1], Reply.bytes[0..Reply.len]);
++        var shape: mouse.Shape = undefined;
++        try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
++        try testing.expectEqual(case[2], shape);
++    }
++
++    const push = "\x1b]22;>wait\x07";
++    const pop = "\x1b]22;<\x07";
++    for (0..16) |_| vt_write(t, push, push.len);
++    for (0..15) |_| vt_write(t, pop, pop.len);
++    const current = "\x1b]22;?__current__\x07";
++    vt_write(t, current, current.len);
++    try testing.expectEqualStrings("\x1b]22;wait\x07", Reply.bytes[0..Reply.len]);
++    vt_write(t, pop, pop.len);
++    vt_write(t, pop, pop.len);
++    Reply.len = 0;
++    vt_write(t, current, current.len);
++    try testing.expectEqualStrings("\x1b]22;0\x07", Reply.bytes[0..Reply.len]);
++
++    vt_write(t, push, push.len);
++    reset(t);
++    Reply.len = 0;
++    const query = "\x1b[?47h\x1b]22;?__current__\x07";
++    vt_write(t, query, query.len);
++    try testing.expectEqualStrings("\x1b]22;0\x07", Reply.bytes[0..Reply.len]);
++}
+diff --git a/src/terminal/osc.zig b/src/terminal/osc.zig
+index 1b4b0fe..42cae46 100644
+--- a/src/terminal/osc.zig
++++ b/src/terminal/osc.zig
+@@ -73,6 +73,7 @@ pub const Command = union(Key) {
+     /// we just parse whatever string is given.
+     mouse_shape: struct {
+         value: [:0]const u8,
++        terminator: Terminator = .st,
+     },
+
+     /// OSC color operations to set, reset, or report color settings. Some OSCs
+diff --git a/src/terminal/osc/parsers/mouse_shape.zig b/src/terminal/osc/parsers/mouse_shape.zig
+index 4b96c03..213494c 100644
+--- a/src/terminal/osc/parsers/mouse_shape.zig
++++ b/src/terminal/osc/parsers/mouse_shape.zig
+@@ -6,7 +6,7 @@ const Parser = @import("../../osc.zig").Parser;
+ const Command = @import("../../osc.zig").Command;
+
+ // Parse OSC 22
+-pub fn parse(parser: *Parser, _: ?u8) ?*Command {
++pub fn parse(parser: *Parser, terminator_ch: ?u8) ?*Command {
+     assert(parser.state == .@"22");
+     const cap = if (parser.capture) |*c| c else {
+         parser.state = .invalid;
+@@ -20,6 +20,7 @@ pub fn parse(parser: *Parser, _: ?u8) ?*Command {
+     parser.command = .{
+         .mouse_shape = .{
+             .value = data[0 .. data.len - 1 :0],
++            .terminator = .init(terminator_ch),
+         },
+     };
+     return &parser.command;
+diff --git a/src/terminal/stream.zig b/src/terminal/stream.zig
+index fba8383..b6415bc 100644
+--- a/src/terminal/stream.zig
++++ b/src/terminal/stream.zig
+@@ -3020,6 +3020,13 @@ pub fn Stream(comptime H: type) type {
+                 },
+
+                 .mouse_shape => |v| {
++                    // The terminal handler implements Kitty's extensions.
++                    // Other stream handlers still receive the existing actions.
++                    if (comptime @hasDecl(T, "vtMouseShape")) {
++                        self.handler.vtMouseShape(v.value, v.terminator);
++                        return;
++                    }
++
+                     if (v.value.len == 0) {
+                         self.handler.vt(.mouse_shape_reset, {});
+                         return;
+diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
+index eed9c74..f2055ad 100644
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -14,6 +14,7 @@ const Action = stream.Action;
+ const Screen = @import("Screen.zig");
+ const color = @import("color.zig");
+ const modes = @import("modes.zig");
++const MouseShape = @import("mouse.zig").Shape;
+ const osc = @import("osc.zig");
+ const osc_color = @import("osc/parsers/color.zig");
+ const kitty_clipboard = @import("kitty/clipboard.zig");
+@@ -33,6 +34,24 @@ const log = std.log.scoped(.stream_terminal);
+ /// a Terminal and updates the Terminal state.
+ pub const Stream = stream.Stream(Handler);
+
++const MouseShapeStack = struct {
++    entries: [16]?MouseShape = undefined,
++    len: usize = 0,
++
++    fn current(self: *const MouseShapeStack) ?MouseShape {
++        return if (self.len == 0) null else self.entries[self.len - 1];
++    }
++
++    fn push(self: *MouseShapeStack, shape: ?MouseShape) void {
++        if (self.len == self.entries.len) {
++            std.mem.copyForwards(?MouseShape, self.entries[0 .. self.len - 1], self.entries[1..]);
++            self.len -= 1;
++        }
++        self.entries[self.len] = shape;
++        self.len += 1;
++    }
++};
++
+ /// A stream handler that updates terminal state. By default, it is
+ /// readonly in the sense that it only updates terminal state and ignores
+ /// all other sequences that require a response or otherwise have side
+@@ -92,6 +111,8 @@ pub const Handler = struct {
+     /// The DCS command handler maintains state for DCS queries.
+     dcs_handler: dcs.Handler = .{},
+
++    mouse_shapes: std.EnumArray(@import("ScreenSet.zig").Key, MouseShapeStack) = .initFill(.{}),
++
+     /// The in-flight Kitty clipboard protocol (OSC 5522) write
+     /// transaction, if any. Null means no transaction is active.
+     /// Heap-allocated since transactions are rare and short-lived.
+@@ -756,6 +777,7 @@ pub const Handler = struct {
+                 // A reset turns off synchronized output, ending its hold.
+                 const sync = self.terminal.modes.get(.synchronized_output);
+                 self.terminal.fullReset();
++                self.resetMouseShapes();
+                 if (sync) self.renderHold(false);
+
+                 // Full reset clears grants
+@@ -844,6 +866,63 @@ pub const Handler = struct {
+         func(self, data);
+     }
+
++    pub fn vtMouseShape(self: *Handler, value: []const u8, terminator: osc.Terminator) void {
++        const stack = self.mouse_shapes.getPtr(self.terminal.screens.active_key);
++        const operation = if (value.len == 0) '=' else value[0];
++        switch (operation) {
++            '?' => {
++                if (self.effects.write_pty == null) return;
++                // A bare '?' is shorthand for requesting the current shape.
++                const names = if (value.len == 1) "__current__" else value[1..];
++                // Even the longest shape name is shorter than twice its query token.
++                var buf: [osc.Parser.MAX_BUF * 2 + 8]u8 = undefined;
++                var writer: std.Io.Writer = .fixed(&buf);
++                writer.writeAll("\x1b]22;") catch return;
++                var queries = std.mem.splitScalar(u8, names, ',');
++                while (queries.next()) |name| {
++                    if (std.mem.eql(u8, name, "__current__")) {
++                        if (stack.current()) |shape| {
++                            for (@tagName(shape)) |byte| {
++                                writer.writeByte(if (byte == '_') '-' else byte) catch return;
++                            }
++                        } else writer.writeByte('0') catch return;
++                    } else if (std.mem.eql(u8, name, "__default__") or
++                        std.mem.eql(u8, name, "__grabbed__"))
++                    {
++                        // The Android host uses the text pointer as its fallback in both modes.
++                        writer.writeAll("text") catch return;
++                    } else {
++                        writer.writeByte(if (MouseShape.fromString(name) != null) '1' else '0') catch return;
++                    }
++                    if (queries.peek() != null) writer.writeByte(',') catch return;
++                }
++                writer.writeAll(terminator.string()) catch return;
++                self.writePty(writer.buffered());
++                return;
++            },
++            '<' => if (stack.len != 0) {
++                stack.len -= 1;
++            },
++            '>' => {
++                var names = std.mem.splitScalar(u8, value[1..], ',');
++                while (names.next()) |name| {
++                    if (MouseShape.fromString(name)) |shape| stack.push(shape);
++                }
++            },
++            else => {
++                const name = if (value.len != 0 and operation == '=') value[1..] else value;
++                const shape = if (name.len == 0) null else MouseShape.fromString(name) orelse return;
++                if (stack.len == 0) stack.push(shape) else stack.entries[stack.len - 1] = shape;
++            },
++        }
++        self.terminal.mouse_shape = stack.current() orelse .text;
++    }
++
++    pub fn resetMouseShapes(self: *Handler) void {
++        self.mouse_shapes = .initFill(.{});
++        self.terminal.mouse_shape = .text;
++    }
++
+     fn dcsHook(self: *Handler, value: Action.Value(.dcs_hook)) !void {
+         var cmd = self.dcs_handler.hook(
+             self.terminal.gpa(),
+@@ -2052,9 +2131,15 @@ pub const Handler = struct {
+                 self.terminal.scrolling_region.right = self.terminal.cols - 1;
+             },
+
+-            .alt_screen_legacy => try self.terminal.switchScreenMode(.@"47", enabled),
+-            .alt_screen => try self.terminal.switchScreenMode(.@"1047", enabled),
+-            .alt_screen_save_cursor_clear_enter => try self.terminal.switchScreenMode(.@"1049", enabled),
++            .alt_screen_legacy, .alt_screen, .alt_screen_save_cursor_clear_enter => {
++                try self.terminal.switchScreenMode(switch (mode) {
++                    .alt_screen_legacy => .@"47",
++                    .alt_screen => .@"1047",
++                    .alt_screen_save_cursor_clear_enter => .@"1049",
++                    else => unreachable,
++                }, enabled);
++                self.terminal.mouse_shape = self.mouse_shapes.getPtr(self.terminal.screens.active_key).current() orelse .text;
++            },
+
+             .save_cursor => if (enabled) {
+                 self.terminal.saveCursor();

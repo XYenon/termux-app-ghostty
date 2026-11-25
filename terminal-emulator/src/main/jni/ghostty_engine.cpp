@@ -438,6 +438,7 @@ void terminal_reset(GhosttyTerminal, void *userdata) {
     engine->title_dirty = true;
     engine->pwd_dirty = true;
     engine->render_held = false;
+    ghostty_mouse_encoder_reset(engine->mouse_encoder);
     engine->pending_desktop_notification = false;
     engine->pending_notification_title.clear();
     engine->pending_notification_body.clear();
@@ -1198,6 +1199,7 @@ Java_com_termux_terminal_GhosttyTerminal_nativeCreate(
         return 0;
     }
 
+    const bool track_last_mouse_cell = true;
     if (ghostty_terminal_new(nullptr, &engine->terminal,
                              static_cast<uint16_t>(columns),
                              static_cast<uint16_t>(rows)) !=
@@ -1207,6 +1209,9 @@ Java_com_termux_terminal_GhosttyTerminal_nativeCreate(
         ghostty_key_event_new(nullptr, &engine->key_event) != GHOSTTY_SUCCESS ||
         ghostty_mouse_encoder_new(nullptr, &engine->mouse_encoder) !=
             GHOSTTY_SUCCESS ||
+        ghostty_mouse_encoder_set(engine->mouse_encoder,
+                                 GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                                 &track_last_mouse_cell) != GHOSTTY_SUCCESS ||
         ghostty_mouse_event_new(nullptr, &engine->mouse_event) !=
             GHOSTTY_SUCCESS ||
         ghostty_render_state_new(nullptr, &engine->render_state) !=
@@ -1702,31 +1707,78 @@ Java_com_termux_terminal_GhosttyTerminal_nativeSetKittyGraphicsOptions(
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_termux_terminal_GhosttyTerminal_nativePaste(
-    JNIEnv *env, jclass, jlong handle, jbyteArray text) {
+    JNIEnv *env, jclass, jlong handle, jobjectArray mime_types, jobject read_text) {
     auto *engine = termux_ghostty_engine_from_handle(handle);
-    std::vector<uint8_t> input;
+    static constexpr uint8_t plain_text[] = "text/plain";
+    const GhosttyString plain_mime{plain_text, sizeof(plain_text) - 1};
+    std::vector<std::string> mime_names;
+    std::vector<GhosttyString> mimes;
     try {
-        if (!byte_array_to_vector(env, text, input)) return;
+        const jsize count = mime_types ? env->GetArrayLength(mime_types) : 0;
+        mime_names.reserve(count);
+        mimes.reserve(count);
+        for (jsize i = 0; i < count; ++i) {
+            auto mime = static_cast<jstring>(env->GetObjectArrayElement(mime_types, i));
+            if (!mime) return;
+            const char *name = env->GetStringUTFChars(mime, nullptr);
+            if (!name) return;
+            try {
+                mime_names.emplace_back(name);
+            } catch (const std::bad_alloc &) {
+                env->ReleaseStringUTFChars(mime, name);
+                throw;
+            }
+            env->ReleaseStringUTFChars(mime, name);
+            env->DeleteLocalRef(mime);
+        }
+        for (const auto &name : mime_names) {
+            mimes.push_back({reinterpret_cast<const uint8_t *>(name.data()), name.size()});
+        }
     } catch (const std::bad_alloc &) {
         throw_illegal_state(env, "Out of memory encoding terminal paste");
         return;
     }
 
-    static constexpr uint8_t mime_data[] = "text/plain";
-    const GhosttyString mime{mime_data, sizeof(mime_data) - 1};
+    jclass supplier_class = env->FindClass("java/util/function/Supplier");
+    if (!supplier_class) return;
+    jmethodID get = env->GetMethodID(supplier_class, "get", "()Ljava/lang/Object;");
+    env->DeleteLocalRef(supplier_class);
+    if (!get) return;
+    struct TextReader {
+        JNIEnv *env;
+        jobject supplier;
+        jmethodID get;
+    } reader{env, read_text, get};
+
     GhosttyPaste paste{};
     paste.size = sizeof(paste);
     paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
-    paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
-    paste.mimes = &mime;
-    paste.mimes_len = 1;
+    paste.source = mime_types ? GHOSTTY_PASTE_SOURCE_CLIPBOARD : GHOSTTY_PASTE_SOURCE_TEXT;
+    paste.mimes = mime_types ? mimes.data() : &plain_mime;
+    paste.mimes_len = mime_types ? mimes.size() : 1;
     paste.reader = {
         [](void *userdata, GhosttyString, GhosttyWriter writer) -> bool {
-            const auto *data = static_cast<const std::vector<uint8_t> *>(userdata);
-            return data->empty() ||
-                writer.write(writer.userdata, data->data(), data->size());
+            const auto &reader = *static_cast<const TextReader *>(userdata);
+            JNIEnv *env = reader.env;
+            auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(reader.supplier, reader.get));
+            if (!bytes) return !env->ExceptionCheck();
+            const jsize length = env->GetArrayLength(bytes);
+            jbyte chunk[4096];
+            bool ok = true;
+            for (jsize offset = 0; offset < length;) {
+                const jsize count = std::min<jsize>(sizeof(chunk), length - offset);
+                env->GetByteArrayRegion(bytes, offset, count, chunk);
+                if (env->ExceptionCheck() || !writer.write(
+                        writer.userdata, reinterpret_cast<const uint8_t *>(chunk), count)) {
+                    ok = false;
+                    break;
+                }
+                offset += count;
+            }
+            env->DeleteLocalRef(bytes);
+            return ok;
         },
-        &input,
+        &reader,
     };
     // Preserve Termux's existing paste behavior. Ghostty still strips unsafe
     // control bytes and applies the current bracketed-paste mode.
@@ -1745,6 +1797,7 @@ Java_com_termux_terminal_GhosttyTerminal_nativePaste(
     bool pty_writes_overflow = engine->pending_pty_writes_overflow;
     termux_ghostty_engine_unlock(engine);
 
+    if (env->ExceptionCheck()) return;
     if (allocation_failed) {
         throw_illegal_state(env, "Out of memory handling terminal paste");
     } else if (result != GHOSTTY_SUCCESS) {

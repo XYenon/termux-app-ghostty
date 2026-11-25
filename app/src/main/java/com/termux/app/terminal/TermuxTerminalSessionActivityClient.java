@@ -363,22 +363,21 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard == null) return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
 
+        File clipDirectory = null;
         try {
             if (clear) {
                 clipboard.clearPrimaryClip();
+                ClipboardContentProvider.discardPreviousClips(mActivity, null);
                 return TerminalOutput.OSC_CLIPBOARD_RESULT_SUCCESS;
             }
 
             if (mimeTypes == null || data == null || mimeTypes.length != data.length)
                 return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA;
 
-            String plainText = null;
-            String htmlText = null;
-            String uriList = null;
-            String intentUri = null;
             String fallbackText = null;
             int totalBytes = 0;
-            Map<String, String> textRepresentations = new LinkedHashMap<>();
+            Map<String, String> inlineRepresentations = new LinkedHashMap<>();
+            Map<String, byte[]> fileRepresentations = new LinkedHashMap<>();
             for (int i = 0; i < mimeTypes.length; i++) {
                 if (mimeTypes[i] == null || data[i] == null ||
                     data[i].length > MAX_OSC_CLIPBOARD_BYTES - totalBytes ||
@@ -386,53 +385,50 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
                     return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA;
                 totalBytes += data[i].length;
                 String normalized = normalizeMimeType(mimeTypes[i]);
-                if (!isTextMimeType(normalized) ||
-                    (!isPlainTextMimeType(normalized) && !isConcreteMimeType(normalized)))
-                    return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
+                if (!isStandardAndroidTextMimeType(normalized)) {
+                    if (!isConcreteMimeType(normalized))
+                        return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
+                    byte[] previous = fileRepresentations.putIfAbsent(normalized, data[i]);
+                    if (previous != null && !Arrays.equals(previous, data[i]))
+                        return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
+                    if (fallbackText == null && isTextMimeType(normalized))
+                        fallbackText = decodeClipboardText(data[i]);
+                    continue;
+                }
                 String value = decodeClipboardText(data[i]);
                 if (value == null) return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA;
-                String previous = textRepresentations.put(normalized, value);
+                String type = isPlainTextMimeType(normalized)
+                    ? ClipDescription.MIMETYPE_TEXT_PLAIN : normalized;
+                String previous = inlineRepresentations.putIfAbsent(type, value);
                 if (previous != null && !previous.equals(value))
                     return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
-                if (isPlainTextMimeType(normalized)) {
-                    if (plainText != null && !plainText.equals(value))
-                        return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
-                    plainText = value;
-                }
-                else if (ClipDescription.MIMETYPE_TEXT_HTML.equals(normalized)) htmlText = value;
-                else if (ClipDescription.MIMETYPE_TEXT_URILIST.equals(normalized)) uriList = value;
-                else if (ClipDescription.MIMETYPE_TEXT_INTENT.equals(normalized)) intentUri = value;
-                else if (fallbackText == null) fallbackText = value;
             }
 
+            String plainText = inlineRepresentations.get(ClipDescription.MIMETYPE_TEXT_PLAIN);
+            String htmlText = inlineRepresentations.get(ClipDescription.MIMETYPE_TEXT_HTML);
             String text = plainText != null ? plainText : fallbackText;
             if (text == null && htmlText != null)
                 text = android.text.Html.fromHtml(htmlText).toString();
-            for (Map.Entry<String, String> representation : textRepresentations.entrySet()) {
-                String type = representation.getKey();
-                if (!isStandardAndroidTextMimeType(type) &&
-                    (text == null || !text.equals(representation.getValue())))
-                    return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
-            }
 
+            String uriList = inlineRepresentations.get(ClipDescription.MIMETYPE_TEXT_URILIST);
             List<Uri> uris = uriList == null ? Collections.emptyList() : parseUriList(uriList);
             if (uris == null) return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
             if (uriList != null && uris.isEmpty())
                 return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA;
+            if (uris.size() + fileRepresentations.size() > MAX_OSC_CLIPBOARD_URI_ITEMS)
+                return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
+            String intentUri = inlineRepresentations.get(ClipDescription.MIMETYPE_TEXT_INTENT);
             Intent intent = intentUri == null ? null
                 : Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME);
             Uri firstUri = uris.isEmpty() ? null : uris.get(0);
-            if (text == null && htmlText == null && intent == null && firstUri == null)
-                return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
+            boolean hasInlineItem = text != null || intent != null || firstUri != null;
 
-            Set<String> representedTypes = new LinkedHashSet<>();
-            for (String type : textRepresentations.keySet()) {
-                if (!isPlainTextMimeType(type)) representedTypes.add(type);
-            }
+            Set<String> representedTypes = new LinkedHashSet<>(fileRepresentations.keySet());
             if (text != null) representedTypes.add(ClipDescription.MIMETYPE_TEXT_PLAIN);
-            if (firstUri != null) {
-                representedTypes.add(ClipDescription.MIMETYPE_TEXT_URILIST);
-            }
+            if (htmlText != null) representedTypes.add(ClipDescription.MIMETYPE_TEXT_HTML);
+            if (intent != null) representedTypes.add(ClipDescription.MIMETYPE_TEXT_INTENT);
+            if (firstUri != null) representedTypes.add(ClipDescription.MIMETYPE_TEXT_URILIST);
+            if (representedTypes.isEmpty()) return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
             if (representedTypes.size() > MAX_OSC_CLIPBOARD_MIME_TYPES)
                 return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED;
             if (firstUri != null) {
@@ -443,20 +439,35 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
                     // The URI list remains valid without optional provider metadata.
                 }
             }
-            ClipData clip = new ClipData("OSC clipboard",
-                representedTypes.toArray(new String[0]),
-                new ClipData.Item(text, htmlText, intent, firstUri));
+            String[] clipTypes = representedTypes.toArray(new String[0]);
+            ClipData clip = hasInlineItem ? new ClipData("OSC clipboard", clipTypes,
+                new ClipData.Item(text, htmlText, intent, firstUri)) : null;
             for (int i = 1; i < uris.size(); i++)
                 clip.addItem(new ClipData.Item(uris.get(i)));
+            if (!fileRepresentations.isEmpty()) {
+                clipDirectory = ClipboardContentProvider.newClipDirectory(mActivity);
+                for (Map.Entry<String, byte[]> entry : fileRepresentations.entrySet()) {
+                    Uri uri = ClipboardContentProvider.store(mActivity, clipDirectory,
+                        entry.getKey(), entry.getValue());
+                    ClipData.Item item = new ClipData.Item(uri);
+                    if (clip == null) clip = new ClipData("OSC clipboard", clipTypes, item);
+                    else clip.addItem(item);
+                }
+            }
             clipboard.setPrimaryClip(clip);
+            File publishedDirectory = clipDirectory;
+            clipDirectory = null;
+            ClipboardContentProvider.discardPreviousClips(mActivity, publishedDirectory);
             return TerminalOutput.OSC_CLIPBOARD_RESULT_SUCCESS;
         } catch (URISyntaxException e) {
             return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA;
         } catch (SecurityException e) {
             return TerminalOutput.OSC_CLIPBOARD_RESULT_DENIED;
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to update OSC clipboard", e);
             return TerminalOutput.OSC_CLIPBOARD_RESULT_IO_ERROR;
+        } finally {
+            ClipboardContentProvider.discard(clipDirectory);
         }
     }
 
@@ -474,63 +485,15 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     @Override
     public String[] onOscClipboardMimeTypes(@NonNull TerminalSession session, int location) {
         if (!isCurrentClipboardSession(session, location)) return null;
-        mClipboardReadSession = null;
-        mClipboardReadClip = null;
-        mClipboardReadMimeTypes = null;
+        clearClipboardRead();
         ClipboardManager clipboard = (ClipboardManager)
             mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard == null) return null;
         try {
             ClipData clip = clipboard.getPrimaryClip();
-            ClipDescription description = clip == null ? null : clip.getDescription();
-            if (clip == null || description == null) return new String[0];
-            if (description.getMimeTypeCount() > MAX_OSC_CLIPBOARD_MIME_TYPES ||
-                clip.getItemCount() > MAX_OSC_CLIPBOARD_URI_ITEMS) return null;
-            Set<String> types = new LinkedHashSet<>();
-            boolean hasText = false;
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                ClipData.Item item = clip.getItemAt(i);
-                if (item.getText() != null) {
-                    hasText = true;
-                    if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
-                }
-                if (item.getHtmlText() != null)
-                    if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_HTML) ||
-                        !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
-                if (item.getUri() != null) {
-                    if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_URILIST) ||
-                        !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
-                }
-                if (item.getIntent() != null) {
-                    if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_INTENT) ||
-                        !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
-                }
-            }
-            if (hasText) {
-                for (int i = 0; i < description.getMimeTypeCount(); i++) {
-                    String type = normalizeMimeType(description.getMimeType(i));
-                    if (isTextMimeType(type) && !isStandardAndroidTextMimeType(type))
-                        addClipboardMimeType(types, type);
-                }
-            }
-            ContentResolver resolver = mActivity.getContentResolver();
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                Uri uri = clip.getItemAt(i).getUri();
-                if (uri == null) continue;
-                try {
-                    addClipboardMimeType(types, resolver.getType(uri));
-                } catch (RuntimeException ignored) {
-                }
-                try {
-                    String[] streamTypes = resolver.getStreamTypes(uri, "*/*");
-                    if (streamTypes == null ||
-                        streamTypes.length > MAX_OSC_CLIPBOARD_MIME_TYPES) continue;
-                    for (String streamType : streamTypes)
-                        addClipboardMimeType(types, streamType);
-                } catch (RuntimeException ignored) {
-                    // Inline representations remain available if the provider is unavailable.
-                }
-            }
+            if (clip == null) return new String[0];
+            Set<String> types = getClipboardMimeTypes(clip);
+            if (types == null) return null;
             mClipboardReadSession = session;
             mClipboardReadClip = clip;
             mClipboardReadMimeTypes = types;
@@ -538,6 +501,60 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    @Nullable
+    private Set<String> getClipboardMimeTypes(ClipData clip) {
+        ClipDescription description = clip.getDescription();
+        if (description.getMimeTypeCount() > MAX_OSC_CLIPBOARD_MIME_TYPES ||
+            clip.getItemCount() > MAX_OSC_CLIPBOARD_URI_ITEMS) return null;
+        Set<String> types = new LinkedHashSet<>();
+        boolean hasText = false;
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            ClipData.Item item = clip.getItemAt(i);
+            if (item.getText() != null) {
+                hasText = true;
+                if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
+            }
+            if (item.getHtmlText() != null)
+                if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_HTML) ||
+                    !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
+            Uri uri = item.getUri();
+            if (uri != null && !ClipboardContentProvider.isClipboardContent(mActivity, uri)) {
+                if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_URILIST) ||
+                    !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
+            }
+            if (item.getIntent() != null) {
+                if (!addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_INTENT) ||
+                    !addClipboardMimeType(types, ClipDescription.MIMETYPE_TEXT_PLAIN)) return null;
+            }
+        }
+        if (hasText) {
+            for (int i = 0; i < description.getMimeTypeCount(); i++) {
+                String type = normalizeMimeType(description.getMimeType(i));
+                if (isTextMimeType(type) && !isStandardAndroidTextMimeType(type))
+                    addClipboardMimeType(types, type);
+            }
+        }
+        ContentResolver resolver = mActivity.getContentResolver();
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            Uri uri = clip.getItemAt(i).getUri();
+            if (uri == null) continue;
+            try {
+                addClipboardMimeType(types, resolver.getType(uri));
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                String[] streamTypes = resolver.getStreamTypes(uri, "*/*");
+                if (streamTypes == null ||
+                    streamTypes.length > MAX_OSC_CLIPBOARD_MIME_TYPES) continue;
+                for (String streamType : streamTypes)
+                    addClipboardMimeType(types, streamType);
+            } catch (RuntimeException ignored) {
+                // Inline representations remain available if the provider is unavailable.
+            }
+        }
+        return types;
     }
 
     @Override
@@ -560,7 +577,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
                 StringBuilder uris = new StringBuilder();
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri uri = clip.getItemAt(i).getUri();
-                    if (uri == null) continue;
+                    if (uri == null || ClipboardContentProvider.isClipboardContent(mActivity, uri)) continue;
                     if (uris.length() > 0) uris.append('\n');
                     uris.append(uri);
                     if (uris.length() > MAX_OSC_CLIPBOARD_BYTES) return null;
@@ -626,7 +643,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
                     if (item.getHtmlText() != null)
                         return encodeClipboardText(android.text.Html.fromHtml(item.getHtmlText()));
                     Uri textUri = item.getUri();
-                    if (textUri != null) {
+                    if (textUri != null && !ClipboardContentProvider.isClipboardContent(mActivity, textUri)) {
                         String textUriType = null;
                         try {
                             textUriType = resolver.getType(textUri);
@@ -666,11 +683,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     @Override
     public void onOscClipboardReadComplete(@NonNull TerminalSession session) {
-        if (mClipboardReadSession == session) {
-            mClipboardReadSession = null;
-            mClipboardReadClip = null;
-            mClipboardReadMimeTypes = null;
-        }
+        if (mClipboardReadSession == session) clearClipboardRead();
+    }
+
+    private void clearClipboardRead() {
+        mClipboardReadSession = null;
+        mClipboardReadClip = null;
+        mClipboardReadMimeTypes = null;
     }
 
     private boolean isCurrentClipboardSession(TerminalSession session, int location) {
@@ -859,10 +878,29 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     @Override
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (!mActivity.isVisible()) return;
+        TerminalSession currentSession = mActivity.getCurrentSession();
+        if (currentSession == null || (session != null && session != currentSession)) return;
+        GhosttyTerminal terminal = currentSession.getTerminal();
+        if (terminal == null) return;
+        ClipboardManager clipboard = (ClipboardManager)
+            mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return;
+        ClipData clip = clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return;
 
-        String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
-        if (text != null)
-            mActivity.getTerminalView().paste(text);
+        Set<String> types = getClipboardMimeTypes(clip);
+        String[] mimeTypes = types == null || types.isEmpty()
+            ? new String[]{ClipDescription.MIMETYPE_TEXT_PLAIN}
+            : types.toArray(new String[0]);
+        terminal.pasteClipboard(mimeTypes, () -> {
+            try {
+                CharSequence text = clip.getItemAt(0).coerceToText(mActivity);
+                return text == null ? null : encodeClipboardText(text);
+            } catch (IOException | RuntimeException e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to paste Android clipboard", e);
+                return null;
+            }
+        });
     }
 
     @Override

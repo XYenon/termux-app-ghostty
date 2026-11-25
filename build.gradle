@@ -27,7 +27,7 @@ ext {
     nativeSourceRevisions = [
         ghostty: [
             repository: "https://github.com/ghostty-org/ghostty.git",
-            revision: "c6174c88f42b48adb14857c9233b16f6947ab732"],
+            revision: "ee1ceb20da187f9bbc3e018bd405dd948b2be7e5"],
         freetype: [
             repository: "https://github.com/freetype/freetype.git",
             revision: "0a0221a1347e2f1e07c395263540026e9a0aa7c7"],

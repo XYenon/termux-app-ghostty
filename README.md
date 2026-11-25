@@ -38,10 +38,13 @@
   are never edited. Restart the app and open a new session after upgrading or installing a new shell.
   Existing history without prompt markers cannot be navigated retroactively. Shell options that disable
   system rc files, or user themes that replace integration hooks, can disable prompt reporting.
-- **OSC 52 clipboard** with multi-MIME read and write, an explicit permission prompt (allow once / always allow /
-  deny) and a 64 MiB payload limit.
-- **OSC 7, OSC 9, OSC 777, OSC 9;4 and OSC 22**: working directory reporting, desktop notifications, a progress bar
-  in the terminal layout and mouse-shape queries.
+- **OSC 52** reads, writes, and clears plain text on the Android clipboard.
+- **Kitty clipboard (OSC 5522)** lists, reads, and writes MIME types on the Android clipboard and supports
+  paste events in mode 5522. Plain text and HTML use Android clipboard items directly. Other data, such as
+  images, can be read from and written as Android content URIs. Clipboard transactions have a 64 MiB limit.
+- **OSC 7, OSC 9, OSC 777 and OSC 9;4** report the working directory, post Android notifications, and show progress.
+- **OSC 22** sets and resets the pointer shape and supports Kitty's queries and push and pop operations.
+  The main and alternate screens keep separate shape stacks.
 - **OSC 7501 program status**: per-session task state, progress, and requests for approval, answers, or login,
   shown in the session sidebar with a tap to view all task details.
 - **Kitty graphics** (inline images, including animations) with a 64 MiB storage limit, and the **Ghostty Glyph
@@ -68,8 +71,9 @@
   `HELP` or `CONTEXT_MENU` (also accepted as `MENU`, `APP` or `CONTEXTMENU`) in `extra-keys`, set
   `enable-ime-input = false` to go back to character-based input, and drop extra fonts (`.ttf`, `.otf` or `.ttc`) into
   `~/.termux/fonts` to have them appended in filename order after `~/.termux/font.ttf`.
-- **Clipboard reads ask for approval**: a program that reads the Android clipboard triggers a dialog with allow once /
-  always allow (remembered for that terminal session) / deny. Writes do not prompt.
+- **Clipboard access** uses Android's system clipboard. Reading content requires approval, with a session grant
+  available for OSC 5522 requests that provide a name and password. A mode 5522 paste event grants one read.
+  Writes do not prompt.
 - **Mouse aiming**: in a program that enables mouse reporting (tmux, vim, htop, …) a long press starts aiming instead
   of text selection. A crosshair with a magnifier appears; drag to fine-tune, release to fix the target, then choose
   `Click`, `More…` (the terminal menu) or `Cancel`. Dragging right after the long press sends a mouse drag instead.

@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 import android.view.Surface;
 
 import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 
 /**
  * Java ownership wrapper for one libghostty-vt terminal.
@@ -303,8 +304,13 @@ public final class GhosttyTerminal implements AutoCloseable {
     public synchronized void paste(String text) {
         long handle = getHandleIfOpen();
         if (handle != 0 && text != null && !text.isEmpty()) {
-            nativePaste(handle, text.getBytes(StandardCharsets.UTF_8));
+            nativePaste(handle, null, () -> text.getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    public synchronized void pasteClipboard(String[] mimeTypes, Supplier<byte[]> readText) {
+        long handle = getHandleIfOpen();
+        if (handle != 0) nativePaste(handle, mimeTypes, readText);
     }
 
     public synchronized boolean sendKey(int key, int action, int modifiers,
@@ -607,7 +613,8 @@ public final class GhosttyTerminal implements AutoCloseable {
     private static native void nativeSetKittyGraphicsOptions(long handle,
                                                              long storageLimit,
                                                              String tempDirectory);
-    private static native void nativePaste(long handle, byte[] text);
+    private static native void nativePaste(long handle, @Nullable String[] mimeTypes,
+                                           Supplier<byte[]> readText);
     private static native boolean nativeSendKey(long handle, int key, int action,
                                                 int modifiers,
                                                 int consumedModifiers,
