@@ -89,13 +89,10 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
     float mScaleFactor = 1.f;
     final GestureAndScaleRecognizer mGestureRecognizer;
 
-    /** Keep track of where mouse touch event started which we report as mouse scroll. */
-    private int mMouseScrollStartX = -1, mMouseScrollStartY = -1;
-    /** Keep track of the time when a touch event leading to sending mouse scroll events started. */
-    private long mMouseStartDownTime = -1;
     private final TouchMouseDragHandler mTouchMouseDragHandler;
     private TouchMouseOverlay mTouchMouseOverlay;
     private boolean mConsumeMouseTouchSequence;
+    private boolean mReportingMousePress;
 
     final Scroller mScroller;
 
@@ -197,13 +194,7 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
             @Override
             public boolean onScroll(MotionEvent e, float distanceX, float distanceY) {
                 if (mTerminal == null) return true;
-                if (mTerminal.isMouseTrackingActive() && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
-                    // If moving with mouse pointer while pressing button, report that instead of scroll.
-                    // Touch input only reports button motion after a long press has established
-                    // a drag; ordinary touch movement continues through the scroll path below.
-                    sendMouseEvent(e, GhosttyTerminal.MOUSE_ACTION_MOTION,
-                        GhosttyTerminal.MOUSE_BUTTON_LEFT);
-                } else {
+                if (!e.isFromSource(InputDevice.SOURCE_MOUSE) || !mTerminal.isMouseTrackingActive()) {
                     scrolledWithFinger = true;
                     distanceY += mScrollRemainder;
                     int deltaRows = (int) (distanceY / mCellHeight);
@@ -345,6 +336,7 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
         }
         mTermSession = session;
         mTerminal = null;
+        mReportingMousePress = false;
         mCombiningAccent = 0;
         mPressedKeys.clear();
         setMouseShape(GhosttyTerminal.MOUSE_SHAPE_TEXT);
@@ -773,12 +765,18 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
             mCellHeight);
     }
 
+    private boolean bypassMouseTracking(MotionEvent event) {
+        return (event.getMetaState() & KeyEvent.META_SHIFT_ON) != 0 && !mTerminal.capturesShiftMouse();
+    }
+
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
         if (rowsDown == 0) return;
         boolean up = rowsDown < 0;
         int amount = Math.abs(rowsDown);
-        if (mTerminal.isMouseTrackingActive()) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) && bypassMouseTracking(event)) {
+            scrollViewport(rowsDown);
+        } else if (mTerminal.isMouseTrackingActive()) {
             for (int i = 0; i < amount; i++) {
                 sendMouseEvent(event, GhosttyTerminal.MOUSE_ACTION_PRESS,
                     up ? GhosttyTerminal.MOUSE_BUTTON_FOUR
@@ -824,8 +822,9 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (mTerminal != null && event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getAction() == MotionEvent.ACTION_SCROLL) {
             // Handle mouse wheel scrolling.
-            boolean up = event.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0.0f;
-            doScroll(event, up ? -3 : 3);
+            float vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (vertical == 0) return false;
+            doScroll(event, vertical > 0 ? -3 : 3);
             return true;
         }
         return false;
@@ -864,27 +863,31 @@ public final class TerminalView extends SurfaceView implements SurfaceHolder.Cal
             mGestureRecognizer.onTouchEvent(event);
             return true;
         } else if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            // Keep the press and release together even if Shift changes during a drag.
+            if (action == MotionEvent.ACTION_DOWN) mReportingMousePress = false;
+            if (mReportingMousePress) {
+                if (action == MotionEvent.ACTION_MOVE) {
+                    sendMouseEvent(event, GhosttyTerminal.MOUSE_ACTION_MOTION, GhosttyTerminal.MOUSE_BUTTON_LEFT);
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    mReportingMousePress = false;
+                    sendMouseEvent(event, GhosttyTerminal.MOUSE_ACTION_RELEASE, GhosttyTerminal.MOUSE_BUTTON_LEFT);
+                }
+                return true;
+            }
             if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
                 if (action == MotionEvent.ACTION_DOWN) showContextMenu();
                 return true;
             } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
                 if (action == MotionEvent.ACTION_DOWN) mTermSession.onPasteTextFromClipboard();
                 return true;
-            } else if (mTerminal.isMouseTrackingActive()) { // BUTTON_PRIMARY.
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                    case MotionEvent.ACTION_UP:
-                        sendMouseEvent(event,
-                            event.getAction() == MotionEvent.ACTION_DOWN
-                                ? GhosttyTerminal.MOUSE_ACTION_PRESS
-                                : GhosttyTerminal.MOUSE_ACTION_RELEASE,
-                            GhosttyTerminal.MOUSE_BUTTON_LEFT);
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        sendMouseEvent(event, GhosttyTerminal.MOUSE_ACTION_MOTION,
-                            GhosttyTerminal.MOUSE_BUTTON_LEFT);
-                        break;
+            } else if (action == MotionEvent.ACTION_DOWN && mTerminal.isMouseTrackingActive()) {
+                if (bypassMouseTracking(event)) {
+                    startTextSelectionMode(event);
+                } else {
+                    mReportingMousePress = true;
+                    sendMouseEvent(event, GhosttyTerminal.MOUSE_ACTION_PRESS, GhosttyTerminal.MOUSE_BUTTON_LEFT);
                 }
+                return true;
             }
         }
 

@@ -224,6 +224,12 @@ public final class GhosttyTerminal implements AutoCloseable {
         return handle != 0 && nativeGetBoolean(handle, 11);
     }
 
+    public synchronized boolean capturesShiftMouse() {
+        long handle = getHandleIfOpen();
+        // GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE defaults to local selection.
+        return handle != 0 && nativeGetBoolean(handle, 43);
+    }
+
     public synchronized int getMouseShape() {
         long handle = getHandleIfOpen();
         return handle == 0 ? MOUSE_SHAPE_TEXT : nativeGetMouseShape(handle);

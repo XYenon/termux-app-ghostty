@@ -110,10 +110,10 @@ index 000000000..898c82728
 +
 +#endif /* GHOSTTY_VT_GLYPH_H */
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index 440031a2e..18835ace1 100644
+index 2e60d5143..6ed4e851f 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -282,6 +282,10 @@ comptime {
+@@ -284,6 +284,10 @@ comptime {
          @export(&c.formatter_format_buf, .{ .name = "ghostty_formatter_format_buf" });
          @export(&c.formatter_format_alloc, .{ .name = "ghostty_formatter_format_alloc" });
          @export(&c.formatter_free, .{ .name = "ghostty_formatter_free" });
@@ -125,7 +125,7 @@ index 440031a2e..18835ace1 100644
          @export(&c.render_state_update, .{ .name = "ghostty_render_state_update" });
          @export(&c.render_state_begin_update, .{ .name = "ghostty_render_state_begin_update" });
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 30424fc2e..72020fff4 100644
+index 4a7ea12a3..bfe09f1e0 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -96,6 +96,9 @@ mouse_shape: mouse.Shape = .text,
@@ -138,7 +138,7 @@ index 30424fc2e..72020fff4 100644
  /// Kitty drag and drop protocol (OSC 72) state. Allocated when a client
  /// registers to accept drops (t=a) and freed when it unregisters (t=A),
  /// so a terminal that never runs a drag and drop aware program pays
-@@ -741,6 +744,9 @@ fn printSliceFast(
+@@ -745,6 +748,9 @@ fn printSliceFast(
      grapheme_cluster: bool,
      allow_unicode: bool,
  ) !usize {
@@ -148,7 +148,7 @@ index 30424fc2e..72020fff4 100644
      // Printable ASCII is always narrow and eligible.
      if (comptime Cp == u8) return self.printSliceFill(
          .narrow,
-@@ -2129,7 +2135,12 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2133,7 +2139,12 @@ pub fn print(self: *Terminal, c: u21) !void {
      // non-single-width characters properly. We have a fast-path for
      // byte-sized characters since they're so common. We can ignore
      // control characters because they're always filtered prior.
@@ -162,7 +162,7 @@ index 30424fc2e..72020fff4 100644
 
      // Note: it is possible to have a width of "3" and a width of "-1" from
      // uucode.x's wcwidth. We should look into those cases and handle them
-@@ -4680,7 +4691,13 @@ pub fn glyphProtocol(
+@@ -4796,7 +4807,13 @@ pub fn glyphProtocol(
  ) ?glyph.Response {
      const resp = glyph.execute(alloc, &self.glyph_glossary, req);
      switch (req.*) {
@@ -177,7 +177,7 @@ index 30424fc2e..72020fff4 100644
          .support, .query => {},
      }
      return resp;
-@@ -5893,6 +5910,10 @@ pub fn fullReset(self: *Terminal) void {
+@@ -6040,6 +6057,10 @@ pub fn fullReset(self: *Terminal) void {
      self.pwd.clearRetainingCapacity();
      self.title.clearRetainingCapacity();
      self.glyph_glossary.clearAndFree(self.gpa());
@@ -372,7 +372,7 @@ index 000000000..2f958c03d
 +    try testing.expectEqual(7, x);
 +}
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 3c32b58b1..b57e295dc 100644
+index 151439de9..271b82ddb 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
 @@ -10,6 +10,7 @@ pub const color = @import("color.zig");
@@ -395,7 +395,7 @@ index 3c32b58b1..b57e295dc 100644
  pub const render_state_new = render.new;
  pub const render_state_free = render.free;
  pub const render_state_update = render.update;
-@@ -283,6 +289,7 @@ test {
+@@ -285,6 +291,7 @@ test {
      _ = row;
      _ = focus;
      _ = formatter;
@@ -403,41 +403,11 @@ index 3c32b58b1..b57e295dc 100644
      _ = modes;
      _ = osc;
      _ = render;
-diff --git a/src/terminal/c/types.zig b/src/terminal/c/types.zig
-index cb662f3f8..4d8c1ace2 100644
---- a/src/terminal/c/types.zig
-+++ b/src/terminal/c/types.zig
-@@ -31,6 +31,7 @@ const build_info = @import("build_info.zig");
- const cell = @import("cell.zig");
- const color_c = @import("color.zig");
- const formatter = @import("formatter.zig");
-+const glyph = @import("glyph.zig");
- const grid_ref = @import("grid_ref.zig");
- const io = @import("io.zig");
- const key_encode = @import("key_encode.zig");
-@@ -399,6 +400,8 @@ pub const type_decls = [_]TypeDecl{
-     .initStruct("GhosttyDeviceAttributesPrimary", terminal.DeviceAttributes.Primary),
-     .initStruct("GhosttyDeviceAttributesSecondary", terminal.DeviceAttributes.Secondary),
-     .initStruct("GhosttyDeviceAttributesTertiary", terminal.DeviceAttributes.Tertiary),
-+    .initStruct("GhosttyGlyphInfo", glyph.Info),
-+    .initStruct("GhosttyGlyphPoint", glyph.Point),
-     .initStruct("GhosttyGridRef", grid_ref.CGridRef),
-     .initStruct("GhosttyKittyGraphicsPlacementRenderInfo", kitty_graphics.PlacementRenderInfo),
-     .initStruct("GhosttyMimeReader", io.MimeReader),
-@@ -477,6 +480,8 @@ pub const type_decls = [_]TypeDecl{
-     .initEnum("GhosttyFocusEvent", focus_pkg.Event, "GHOSTTY_FOCUS_"),
-     .initEnum("GhosttyFormatterFormat", formatter_pkg.Format, "GHOSTTY_FORMATTER_FORMAT_"),
-     .initEnum("GhosttyFormatterOption", formatter.Option, "GHOSTTY_FORMATTER_OPT_"),
-+    .initEnum("GhosttyGlyphConstraintSize", glyph.ConstraintSize, "GHOSTTY_GLYPH_CONSTRAINT_SIZE_"),
-+    .initEnum("GhosttyGlyphConstraintAlign", glyph.ConstraintAlign, "GHOSTTY_GLYPH_CONSTRAINT_ALIGN_"),
-     .initEnum("GhosttyImageLayer", render.ImageLayer, "GHOSTTY_IMAGE_LAYER_"),
-     .initEnum("GhosttyImageProtocol", render.ImageProtocol, "GHOSTTY_IMAGE_PROTOCOL_"),
-     .initEnum("GhosttyKey", input_key.Key, "GHOSTTY_KEY_"),
 diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
-index 035b0cf..07ce2ad 100644
+index e7433ee35..6a0bbba39 100644
 --- a/src/terminal/c/terminal.zig
 +++ b/src/terminal/c/terminal.zig
-@@ -1868,6 +1868,7 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
+@@ -1869,6 +1869,7 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
      // A reset always turns off synchronized output, ending its hold.
      const sync = t.modes.get(.synchronized_output);
      t.fullReset();
@@ -445,9 +415,9 @@ index 035b0cf..07ce2ad 100644
      if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
  }
 
-@@ -8178,3 +8179,65 @@ test "get mouse_shape" {
-     try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
-     try testing.expectEqual(mouse.Shape.wait, shape);
+@@ -8259,3 +8260,65 @@ test "get mouse_shift_capture" {
+         try testing.expectEqual(case[1], capture);
+     }
  }
 +
 +test "OSC 22 queries and per-screen pointer stacks" {
@@ -511,8 +481,38 @@ index 035b0cf..07ce2ad 100644
 +    vt_write(t, query, query.len);
 +    try testing.expectEqualStrings("\x1b]22;0\x07", Reply.bytes[0..Reply.len]);
 +}
+diff --git a/src/terminal/c/types.zig b/src/terminal/c/types.zig
+index 17970a17a..006388162 100644
+--- a/src/terminal/c/types.zig
++++ b/src/terminal/c/types.zig
+@@ -31,6 +31,7 @@ const build_info = @import("build_info.zig");
+ const cell = @import("cell.zig");
+ const color_c = @import("color.zig");
+ const formatter = @import("formatter.zig");
++const glyph = @import("glyph.zig");
+ const grid_ref = @import("grid_ref.zig");
+ const io = @import("io.zig");
+ const key_encode = @import("key_encode.zig");
+@@ -399,6 +400,8 @@ pub const type_decls = [_]TypeDecl{
+     .initStruct("GhosttyDeviceAttributesPrimary", terminal.DeviceAttributes.Primary),
+     .initStruct("GhosttyDeviceAttributesSecondary", terminal.DeviceAttributes.Secondary),
+     .initStruct("GhosttyDeviceAttributesTertiary", terminal.DeviceAttributes.Tertiary),
++    .initStruct("GhosttyGlyphInfo", glyph.Info),
++    .initStruct("GhosttyGlyphPoint", glyph.Point),
+     .initStruct("GhosttyGridRef", grid_ref.CGridRef),
+     .initStruct("GhosttyKeyEventWin32", input_key.KeyEvent.Win32),
+     .initStruct("GhosttyKittyGraphicsPlacementRenderInfo", kitty_graphics.PlacementRenderInfo),
+@@ -478,6 +481,8 @@ pub const type_decls = [_]TypeDecl{
+     .initEnum("GhosttyFocusEvent", focus_pkg.Event, "GHOSTTY_FOCUS_"),
+     .initEnum("GhosttyFormatterFormat", formatter_pkg.Format, "GHOSTTY_FORMATTER_FORMAT_"),
+     .initEnum("GhosttyFormatterOption", formatter.Option, "GHOSTTY_FORMATTER_OPT_"),
++    .initEnum("GhosttyGlyphConstraintSize", glyph.ConstraintSize, "GHOSTTY_GLYPH_CONSTRAINT_SIZE_"),
++    .initEnum("GhosttyGlyphConstraintAlign", glyph.ConstraintAlign, "GHOSTTY_GLYPH_CONSTRAINT_ALIGN_"),
+     .initEnum("GhosttyImageLayer", render.ImageLayer, "GHOSTTY_IMAGE_LAYER_"),
+     .initEnum("GhosttyImageProtocol", render.ImageProtocol, "GHOSTTY_IMAGE_PROTOCOL_"),
+     .initEnum("GhosttyKey", input_key.Key, "GHOSTTY_KEY_"),
 diff --git a/src/terminal/osc.zig b/src/terminal/osc.zig
-index 1b4b0fe..42cae46 100644
+index 1b4b0fee6..42cae469a 100644
 --- a/src/terminal/osc.zig
 +++ b/src/terminal/osc.zig
 @@ -73,6 +73,7 @@ pub const Command = union(Key) {
@@ -524,7 +524,7 @@ index 1b4b0fe..42cae46 100644
 
      /// OSC color operations to set, reset, or report color settings. Some OSCs
 diff --git a/src/terminal/osc/parsers/mouse_shape.zig b/src/terminal/osc/parsers/mouse_shape.zig
-index 4b96c03..213494c 100644
+index 4b96c038a..213494c25 100644
 --- a/src/terminal/osc/parsers/mouse_shape.zig
 +++ b/src/terminal/osc/parsers/mouse_shape.zig
 @@ -6,7 +6,7 @@ const Parser = @import("../../osc.zig").Parser;
@@ -545,10 +545,10 @@ index 4b96c03..213494c 100644
      };
      return &parser.command;
 diff --git a/src/terminal/stream.zig b/src/terminal/stream.zig
-index fba8383..b6415bc 100644
+index ccce46ba2..396c0ace7 100644
 --- a/src/terminal/stream.zig
 +++ b/src/terminal/stream.zig
-@@ -3020,6 +3020,13 @@ pub fn Stream(comptime H: type) type {
+@@ -3053,6 +3053,13 @@ pub fn Stream(comptime H: type) type {
                  },
 
                  .mouse_shape => |v| {
@@ -563,7 +563,7 @@ index fba8383..b6415bc 100644
                          self.handler.vt(.mouse_shape_reset, {});
                          return;
 diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
-index eed9c74..f2055ad 100644
+index 4c9926589..068558f95 100644
 --- a/src/terminal/stream_terminal.zig
 +++ b/src/terminal/stream_terminal.zig
 @@ -14,6 +14,7 @@ const Action = stream.Action;
@@ -608,15 +608,15 @@ index eed9c74..f2055ad 100644
      /// The in-flight Kitty clipboard protocol (OSC 5522) write
      /// transaction, if any. Null means no transaction is active.
      /// Heap-allocated since transactions are rare and short-lived.
-@@ -756,6 +777,7 @@ pub const Handler = struct {
-                 // A reset turns off synchronized output, ending its hold.
-                 const sync = self.terminal.modes.get(.synchronized_output);
+@@ -770,6 +791,7 @@ pub const Handler = struct {
+                 const was_132 = self.terminal.modes.get(.enable_mode_3) and
+                     self.terminal.modes.get(.@"132_column");
                  self.terminal.fullReset();
 +                self.resetMouseShapes();
                  if (sync) self.renderHold(false);
 
-                 // Full reset clears grants
-@@ -844,6 +866,63 @@ pub const Handler = struct {
+                 // xterm goes back to 80 columns if DECCOLM had set 132.
+@@ -862,6 +884,63 @@ pub const Handler = struct {
          func(self, data);
      }
 
@@ -680,7 +680,7 @@ index eed9c74..f2055ad 100644
      fn dcsHook(self: *Handler, value: Action.Value(.dcs_hook)) !void {
          var cmd = self.dcs_handler.hook(
              self.terminal.gpa(),
-@@ -2052,9 +2131,15 @@ pub const Handler = struct {
+@@ -2135,9 +2214,15 @@ pub const Handler = struct {
                  self.terminal.scrolling_region.right = self.terminal.cols - 1;
              },
 

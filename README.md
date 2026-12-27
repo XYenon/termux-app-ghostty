@@ -78,6 +78,9 @@
   of text selection. A crosshair with a magnifier appears; drag to fine-tune, release to fix the target, then choose
   `Click`, `More…` (the terminal menu) or `Cancel`. Dragging right after the long press sends a mouse drag instead.
   Programs without mouse reporting keep the normal long-press text selection.
+- With mouse reporting active, **Shift + left click** selects text locally. **Shift + wheel** scrolls the
+  terminal history. A program can request Shift mouse events with `CSI > 1 s` and restore local handling
+  with `CSI > 0 s`. A drag keeps the destination chosen when the button was pressed.
 - **Progress and notifications**: OSC 9;4 progress reports show a bar above the terminal, and OSC 9 / OSC 777
   notifications are posted as Android notifications (Android 13+ asks for the notification permission).
 - **Program status**: OSC 7501 reports appear below each session title in the sidebar. Tap the status to see
@@ -104,8 +107,8 @@
   `ndkVersion` from `gradle.properties`.
 - App version `0.200.0-beta.1` (versionCode `2050`) instead of `0.119.0-beta.3` (`1022`), plus the
   `POST_NOTIFICATIONS` permission.
-- APKs are built by the `Build` workflow on the `ghostty` branch for all five ABIs (debug and release, with SHA-256
-  manifests) and can be downloaded from its workflow artifacts or from the assets attached to a release. They are test
+- The `Build` workflow on the `ghostty` branch produces one APK per ABI and a universal APK containing all four
+  ABIs. Debug and release APKs and SHA-256 manifests are available in workflow artifacts or release assets. These are test
   builds: the debug APKs use the shared test key that upstream also publishes; JitPack library builds use Zig 0.17 and
   NDK 29.
 - [`docs/ghostty-upstream.md`](docs/ghostty-upstream.md) records every Ghostty sync and what was intentionally not

@@ -8,6 +8,38 @@ applies `native/patches/ghostty-android.patch`, and builds `libghostty-vt` for
 the configured Android ABIs. Keep the patch limited to C APIs needed by the
 Android JNI and Vulkan renderer.
 
+## 2026-12-26 sync
+
+The pin moves from `ee1ceb20da187f9bbc3e018bd405dd948b2be7e5` to
+`f8d4d24f79e11739e5409c7d2633c6e6a9617c2a`, the official `main` revision at
+the start of the sync. The [upstream comparison](https://github.com/ghostty-org/ghostty/compare/ee1ceb20da187f9bbc3e018bd405dd948b2be7e5...f8d4d24f79e11739e5409c7d2633c6e6a9617c2a)
+covers 298 commits including merges and 212 changed files. Zig stays at 0.17.0.
+
+- Android reads `GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE` through the
+  existing JNI boolean getter. With mouse reporting active, Shift and left
+  click select text locally and Shift and wheel scroll history. `CSI > 1 s`
+  sends those events to the program instead. `CSI > 0 s` or RIS restores
+  local handling. Releasing Shift during a reported drag still sends the
+  button release to the program. Touch keeps its own gesture handling.
+- The keyboard encoder already reads modifyOtherKeys from the terminal.
+  The VT core answers modifier and DEC device status queries. Screen area
+  checksums stay disabled by default because a program could read screen
+  contents by requesting checksums one cell at a time.
+- Kitty graphics now clip scaled images using their displayed size. The
+  Vulkan renderer already uses the returned source and destination rectangles.
+  The core checks image limits during transfer, frees orphaned anonymous
+  images and discards unplaced images on ED3. The C host has no Android
+  drag source callbacks for Kitty drag and drop.
+- Nushell now tolerates an unset `GHOSTTY_SHELL_FEATURES`. The system shell
+  integration paths and prompt navigation stay unchanged. The official API
+  still lacks the registered Glyph contours, widths and reset generation
+  and the full OSC 22 stack and queries needed here. The patch retains those
+  extensions alongside the existing OSC 52, 5522 and 7501 handling.
+- The new Win32 input functions target Windows consoles. Android controls
+  the terminal size through the view and PTY, so DECCOLM does not resize
+  the window. Desktop window controls and snapshot restoration have no
+  corresponding Android session operation.
+
 ## 2026-11-25 sync
 
 The pin moves from `c6174c88f42b48adb14857c9233b16f6947ab732` to
